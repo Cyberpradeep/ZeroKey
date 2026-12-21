@@ -19,7 +19,7 @@ class ChatRequest(BaseModel):
     tools: Optional[List[Dict[str, Any]]] = Field(None, description="List of tool definitions for function calling")
     tool_choice: Optional[Union[str, Dict[str, Any]]] = Field(None, description="OpenAI-style tool choice ('auto', 'none', 'required', or specific function)")
     files: List[str] = Field(default_factory=list, description="List of base64 data URLs (or allowed local paths when opted in)")
-    new_chat: bool = Field(False, description="Start a fresh conversation before sending")
+    new_chat: Optional[bool] = Field(None, description="Explicit override; when omitted, follows CONVERSATION_MODE")
     timeout_seconds: Optional[int] = Field(None, description="Max seconds to wait for generation (defaults to TIMEOUT_SECONDS env)", ge=10, le=600)
 
 

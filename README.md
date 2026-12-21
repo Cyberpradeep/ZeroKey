@@ -308,6 +308,7 @@ Settings in [`.env`](.env.example):
 | `HOST` | string | `127.0.0.1` | Host address to bind the API server. |
 | `PORT` | integer | `8088` | Port number for the API server. |
 | `PROVIDER` | string | `chatgpt` | Active provider: `chatgpt` (default) or `gemini` (experimental). |
+| `CONVERSATION_MODE` | string | `auto` | Default chat strategy when `new_chat` is omitted: `auto` (reuse on matching history, reset on new/diverged), `new_chat` (always fresh + full context), or `reuse` (always stay in current chat). |
 | `CORS_ORIGINS` | string (CSV) | `http://127.0.0.1:8088,http://localhost:8088` | Allowed browser CORS origins. |
 | `ZEROKEY_API_KEY` | string | *(empty)* | Optional bearer token enforced on `/api/*` and `/v1/*` when set. |
 | `ALLOW_LOCAL_FILE_PATHS` | boolean | `false` | Allow uploading local filesystem paths (keep `false` unless explicitly needed). |

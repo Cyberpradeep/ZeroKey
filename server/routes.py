@@ -5,7 +5,7 @@ FastAPI route definitions for native endpoints and OpenAI SDK compatibility.
 import json
 import time
 import uuid
-from typing import Any, Dict, Iterator
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import StreamingResponse
 from config.settings import settings
@@ -21,6 +21,52 @@ from server.schemas import (
 logger = get_logger("server.routes")
 router = APIRouter()
 provider = get_provider(settings.PROVIDER)
+
+VALID_CONVERSATION_MODES = ("auto", "new_chat", "reuse")
+
+
+def resolve_conversation_strategy(
+    raw_msgs: List[Dict[str, Any]],
+    request_new_chat: Optional[bool],
+    last_fp: Optional[str],
+    mode: Optional[str] = None,
+) -> Tuple[bool, bool, str]:
+    """
+    Decides (is_new_chat, use_delta, effective_mode) for /v1/chat/completions.
+    Explicit request.new_chat always overrides CONVERSATION_MODE.
+    """
+    last_assistant_idx = -1
+    for idx, msg in enumerate(raw_msgs):
+        if msg.get("role") == "assistant":
+            last_assistant_idx = idx
+
+    effective_mode = (mode if mode is not None else settings.CONVERSATION_MODE or "auto").strip().lower()
+    if effective_mode not in VALID_CONVERSATION_MODES:
+        logger.warning(
+            "Invalid CONVERSATION_MODE; falling back to 'auto'",
+            configured_mode=effective_mode,
+        )
+        effective_mode = "auto"
+
+    # Explicit per-request override always wins
+    if request_new_chat is True:
+        return True, False, effective_mode
+    if request_new_chat is False:
+        return False, (last_assistant_idx != -1), effective_mode
+
+    # Apply configured CONVERSATION_MODE
+    if effective_mode == "new_chat":
+        return True, False, effective_mode
+    if effective_mode == "reuse":
+        return False, (last_assistant_idx != -1), effective_mode
+
+    # Default 'auto': reuse tab on matching prefix fingerprint, else start fresh
+    if last_assistant_idx == -1:
+        return True, False, effective_mode
+    prefix_fp = prompt_compiler.compute_history_fingerprint(raw_msgs[:last_assistant_idx])
+    if last_fp and prefix_fp == last_fp:
+        return False, True, effective_mode
+    return True, False, effective_mode
 
 
 def _iter_synthetic_sse(
@@ -139,6 +185,11 @@ async def chat(request: ChatRequest):
     """
     try:
         timeout = request.timeout_seconds or settings.TIMEOUT_SECONDS
+        if request.new_chat is None:
+            mode = (settings.CONVERSATION_MODE or "auto").strip().lower()
+            is_new_chat = (mode == "new_chat")
+        else:
+            is_new_chat = bool(request.new_chat)
         result = await provider.send_prompt(
             prompt=request.prompt,
             system_prompt=request.system_prompt,
@@ -148,7 +199,7 @@ async def chat(request: ChatRequest):
             web_search=request.web_search,
             deep_research=request.deep_research,
             files=request.files,
-            new_chat=request.new_chat,
+            new_chat=is_new_chat,
             timeout_seconds=timeout,
         )
         return result
@@ -194,29 +245,12 @@ async def openai_chat_completions(request: OpenAICompletionRequest):
         raw_msgs = [m.model_dump() for m in request.messages]
 
         # Determine whether to start a fresh chat or send only the delta into the active thread
-        last_assistant_idx = -1
-        for idx, msg in enumerate(raw_msgs):
-            if msg.get("role") == "assistant":
-                last_assistant_idx = idx
-
         last_fp = getattr(provider, "last_conversation_fingerprint", None)
-        is_new_chat = request.new_chat
-        use_delta = False
-
-        if is_new_chat is None:
-            if last_assistant_idx == -1:
-                is_new_chat = True
-            else:
-                prefix_fp = prompt_compiler.compute_history_fingerprint(raw_msgs[:last_assistant_idx])
-                if last_fp and prefix_fp == last_fp:
-                    is_new_chat = False
-                    use_delta = True
-                else:
-                    # Conversation diverged from active browser tab; reset and send full history
-                    is_new_chat = True
-                    use_delta = False
-        elif not is_new_chat and last_assistant_idx != -1:
-            use_delta = True
+        is_new_chat, use_delta, effective_mode = resolve_conversation_strategy(
+            raw_msgs=raw_msgs,
+            request_new_chat=request.new_chat,
+            last_fp=last_fp,
+        )
 
         compiled_prompt, files = prompt_compiler.compile_messages(
             messages=raw_msgs,
@@ -243,6 +277,7 @@ async def openai_chat_completions(request: OpenAICompletionRequest):
             messages_count=len(request.messages),
             tools_count=len(request.tools or []),
             think=bool(request.think),
+            conversation_mode=effective_mode,
             is_new_chat=is_new_chat,
             delta_only=use_delta,
         )

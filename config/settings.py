@@ -28,6 +28,7 @@ class Settings:
     HOST: str = os.getenv("HOST", "127.0.0.1")
     PORT: int = int(os.getenv("PORT", "8088"))
     PROVIDER: str = os.getenv("PROVIDER", "chatgpt").strip().lower()
+    CONVERSATION_MODE: str = os.getenv("CONVERSATION_MODE", "auto").strip().lower()
     HEADLESS: bool = _parse_bool(os.getenv("HEADLESS", "false"))
     BROWSER_CHANNEL: str = os.getenv("BROWSER_CHANNEL", "chrome")
     TIMEOUT_SECONDS: int = int(os.getenv("TIMEOUT_SECONDS", "180"))

@@ -437,6 +437,126 @@ class TestServerAndProvider(unittest.TestCase):
         with self.assertRaises(ValueError):
             asyncio.run(gem.send_prompt("hi", web_search=True, deep_research=True))
 
+    def test_conversation_modes_and_overrides(self):
+        fp = prompt_compiler.compute_history_fingerprint
+        turn1 = [{"role": "user", "content": "What is Docker?"}]
+        turn1_fp = fp(turn1)
+        turn2_match = turn1 + [
+            {"role": "assistant", "content": "A container platform."},
+            {"role": "user", "content": "Give an example."},
+        ]
+        turn2_diverge = [
+            {"role": "user", "content": "Different topic"},
+            {"role": "assistant", "content": "Sure."},
+            {"role": "user", "content": "More please."},
+        ]
+
+        # auto: Turn 1 starts fresh; matching Turn 2 reuses with delta; diverged resets
+        self.assertEqual(
+            server_routes.resolve_conversation_strategy(turn1, None, None, mode="auto"),
+            (True, False, "auto"),
+        )
+        self.assertEqual(
+            server_routes.resolve_conversation_strategy(turn2_match, None, turn1_fp, mode="auto"),
+            (False, True, "auto"),
+        )
+        self.assertEqual(
+            server_routes.resolve_conversation_strategy(turn2_diverge, None, turn1_fp, mode="auto"),
+            (True, False, "auto"),
+        )
+
+        # new_chat: always opens fresh with full context
+        self.assertEqual(
+            server_routes.resolve_conversation_strategy(turn2_match, None, turn1_fp, mode="new_chat"),
+            (True, False, "new_chat"),
+        )
+
+        # reuse: always stays in current tab (delta when assistant history exists)
+        self.assertEqual(
+            server_routes.resolve_conversation_strategy(turn1, None, turn1_fp, mode="reuse"),
+            (False, False, "reuse"),
+        )
+        self.assertEqual(
+            server_routes.resolve_conversation_strategy(turn2_diverge, None, turn1_fp, mode="reuse"),
+            (False, True, "reuse"),
+        )
+
+        # Explicit request.new_chat always overrides CONVERSATION_MODE
+        self.assertEqual(
+            server_routes.resolve_conversation_strategy(turn2_match, True, turn1_fp, mode="reuse"),
+            (True, False, "reuse"),
+        )
+        self.assertEqual(
+            server_routes.resolve_conversation_strategy(turn2_diverge, False, turn1_fp, mode="new_chat"),
+            (False, True, "new_chat"),
+        )
+
+        # Invalid mode safely falls back to 'auto'
+        self.assertEqual(
+            server_routes.resolve_conversation_strategy(turn2_match, None, turn1_fp, mode="bogus"),
+            (False, True, "auto"),
+        )
+
+    def test_v1_multiturn_auto_fingerprint_sequence(self):
+        fake_resp = {
+            "prompt": "",
+            "response": "ok",
+            "raw_content": "ok",
+            "thought_process": None,
+            "tool_calls": None,
+            "sources": [],
+            "toggles": {},
+            "finish_reason": "stop",
+            "status": "success",
+        }
+        send_mock = AsyncMock(return_value=fake_resp)
+        old_fp = getattr(server_routes.provider, "last_conversation_fingerprint", None)
+        try:
+            server_routes.provider.last_conversation_fingerprint = None
+            with patch.object(server_routes.provider, "send_prompt", new=send_mock), \
+                 patch.object(settings, "CONVERSATION_MODE", "auto"):
+                # Turn 1 -> new chat
+                r1 = self.client.post(
+                    "/v1/chat/completions",
+                    json={"messages": [{"role": "user", "content": "Hello"}]},
+                )
+                self.assertEqual(r1.status_code, 200)
+                self.assertTrue(send_mock.call_args.kwargs["new_chat"])
+
+                # Turn 2 matching history -> same chat, delta only
+                r2 = self.client.post(
+                    "/v1/chat/completions",
+                    json={
+                        "messages": [
+                            {"role": "user", "content": "Hello"},
+                            {"role": "assistant", "content": "ok"},
+                            {"role": "user", "content": "Follow up"},
+                        ]
+                    },
+                )
+                self.assertEqual(r2.status_code, 200)
+                self.assertFalse(send_mock.call_args.kwargs["new_chat"])
+                self.assertEqual(send_mock.call_args.kwargs["prompt"], "Follow up")
+
+                # Turn 3 matching history -> still same chat, delta only
+                r3 = self.client.post(
+                    "/v1/chat/completions",
+                    json={
+                        "messages": [
+                            {"role": "user", "content": "Hello"},
+                            {"role": "assistant", "content": "ok"},
+                            {"role": "user", "content": "Follow up"},
+                            {"role": "assistant", "content": "ok"},
+                            {"role": "user", "content": "Third question"},
+                        ]
+                    },
+                )
+                self.assertEqual(r3.status_code, 200)
+                self.assertFalse(send_mock.call_args.kwargs["new_chat"])
+                self.assertEqual(send_mock.call_args.kwargs["prompt"], "Third question")
+        finally:
+            server_routes.provider.last_conversation_fingerprint = old_fp
+
     def test_conflicting_search_and_deep_research_returns_400(self):
         res = self.client.post(
             "/v1/chat/completions",
