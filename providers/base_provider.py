@@ -18,12 +18,15 @@ class BaseProvider(ABC):
         prompt: str,
         system_prompt: Optional[str] = None,
         tools: Optional[List[Dict[str, Any]]] = None,
+        tool_choice: Any = None,
         think: bool = False,
         web_search: bool = False,
         deep_research: bool = False,
         files: Optional[List[str]] = None,
         new_chat: bool = False,
-        timeout_seconds: int = 180
+        timeout_seconds: int = 180,
+        already_compiled: bool = False,
+        allowed_tool_names: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
         Sends a prompt with optional system instructions, tool definitions,

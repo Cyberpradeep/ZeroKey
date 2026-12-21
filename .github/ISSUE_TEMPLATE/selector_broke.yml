@@ -1,0 +1,58 @@
+name: Selector Broke
+description: Report an outdated DOM selector after a ChatGPT or Gemini UI change
+title: "[Selector] "
+labels: ["bug", "selectors"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Web UIs change frequently. Sharing the failing element's attributes makes it quick to fix (and PRs are very welcome!).
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Provider
+      options:
+        - chatgpt (chatgpt.com)
+        - gemini (gemini.google.com)
+    validations:
+      required: true
+  - type: dropdown
+    id: element
+    attributes:
+      label: Broken UI Element
+      options:
+        - Prompt input box
+        - Send button
+        - Stop generating button
+        - Assistant message turn container
+        - Markdown / prose content container
+        - Think / reasoning toggle
+        - Plus / Web search / Deep research menu
+        - File upload input
+        - Error / rate-limit banner
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error or Log Output
+      description: Paste the relevant lines from `logs/zerokey.log` or the terminal (remove any personal text or cookies!).
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: dom
+    attributes:
+      label: Current Element HTML / Attributes (Optional)
+      description: Inspect the element in DevTools and paste its `tag`, `aria-label`, `role`, `data-*` attributes, or a short sanitized HTML snippet.
+      render: html
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Quick Checks
+      options:
+        - label: I am signed in and confirmed `GET /api/status` or the browser page loads normally.
+          required: false
+        - label: I removed any session tokens, cookies, or private prompt text from this report.
+          required: true

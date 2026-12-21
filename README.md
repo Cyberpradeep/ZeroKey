@@ -8,7 +8,9 @@
 
 > **Quick Summary**  
 > ZeroKey turns your personal ChatGPT web subscription into a **100% free, unlimited, local OpenAI-compatible API key** (`http://127.0.0.1:8088/v1`).  
-> Point any Python script, AI agent framework (LangChain, AutoGen, CrewAI), or IDE assistant directly to localhost and execute prompts with zero per-token cost, full privacy, system prompt persistence, and structured tool calling.
+> Point any Python script, AI agent framework (LangChain, AutoGen, CrewAI), or IDE assistant directly to localhost and execute prompts with zero per-token cost, full privacy, system prompt persistence, synthetic SSE streaming, and structured tool calling.
+
+> **Disclaimer:** ZeroKey is intended for **local, personal, and educational use only**. Automating web UIs (`chatgpt.com`, `gemini.google.com`) may be affected by frontend UI changes, rate limits, Cloudflare checks, or the respective platform's Terms of Service. Do not expose this server directly to the public internet.
 
 ---
 
@@ -104,32 +106,41 @@ sequenceDiagram
 ## Repository Structure
 
 ```
-d:\chatgpt_api\
+ZeroKey/
 ├── config/
 │   ├── settings.py              # Environment configuration loader (.env)
+│   ├── logger.py                # Structured rotating logger (structlog)
 │   └── selectors.py             # Multi-tier DOM selectors for ChatGPT UI
 ├── core/
-│   ├── browser_manager.py       # Persistent Chromium lifecycle and stealth flags
-│   ├── prompt_compiler.py       # System prompt compiler and tool-call parser
-│   └── file_uploader.py         # File attachment and base64 vision decoder
+│   ├── browser_manager.py       # Persistent Chromium lifecycle and shared launch options
+│   ├── prompt_compiler.py       # Prompt/delta compiler and validated tool-call parser
+│   └── file_uploader.py         # Validated attachment handler, MIME sanitization & cleanup
 ├── providers/
 │   ├── base_provider.py         # Abstract interface for LLM web providers
-│   └── chatgpt/
-│       ├── provider.py          # Primary ChatGPT automation provider
-│       ├── toggles.py           # UI state controllers (Think, Search, Deep Research)
-│       └── extractor.py         # Markdown extractor for answers, thoughts, and citations
+│   ├── chatgpt/
+│   │   ├── provider.py          # Primary ChatGPT automation provider (with tool-call retry)
+│   │   ├── toggles.py           # UI state controllers (Think, Search, Deep Research)
+│   │   └── extractor.py         # Markdown extractor (strips code chrome, thoughts, citations)
+│   └── gemini/
+│       ├── provider.py          # Experimental Gemini web provider (BaseProvider impl)
+│       └── selectors.py         # Multi-tier DOM selectors for gemini.google.com
 ├── server/
-│   ├── app.py                   # FastAPI initialization, CORS, and lifespan management
+│   ├── app.py                   # FastAPI init, restricted CORS, optional auth & lifespan
 │   ├── routes.py                # Endpoints for /api/chat and OpenAI /v1
 │   └── schemas.py               # Pydantic models for validation and responses
 ├── tests/                       # Dedicated test suite
+│   ├── test_unit_fixes.py       # Core unit regression tests
+│   ├── test_offline_suite.py    # Offline unittest suite (mocked Playwright + FastAPI)
 │   ├── test_client.py           # CLI test client with feature flag controls
 │   ├── test_openai_sdk.py       # Official OpenAI Python SDK compatibility test
 │   ├── test_system_and_tools.py # System instruction and function calling test
-│   └── test_full_agent_loop.py  # Multi-turn autonomous agent test with local tools
+│   ├── test_full_agent_loop.py  # Multi-turn autonomous agent test with local tools
+│   └── real_agent.py            # Autonomous travel booking demo agent
 ├── user_data/                   # Persistent authenticated browser session directory
-├── temp_uploads/                # Staging folder for temporary file/image uploads
+├── temp_uploads/                # Staging folder for temporary decoded uploads (auto-cleaned)
+├── logs/                        # Rotating JSON structured logs (zerokey.log)
 ├── .env                         # Local runtime environment variables
+├── .env.example                 # Example environment configuration
 ├── login_helper.py              # Guided authentication utility
 ├── run.py                       # Application entry point and server launcher
 ├── requirements.txt             # Project dependencies
@@ -263,9 +274,13 @@ curl -X POST http://127.0.0.1:8088/api/chat \
 
 ## Test Suite
 
-All tests reside in [`tests/`](file:///d:/chatgpt_api/tests) and can be executed independently:
+All tests reside in [`tests/`](tests) and can be executed independently:
 
 ```powershell
+# Offline automated test suite (no browser required)
+python -m unittest tests/test_offline_suite.py -v
+python tests/test_unit_fixes.py
+
 # Interactive CLI client with toggle flags
 python tests/test_client.py "Explain quantum entanglement" --think
 
@@ -277,21 +292,37 @@ python tests/test_system_and_tools.py
 
 # Full autonomous multi-turn agent loop with local Python execution
 python tests/test_full_agent_loop.py
+
+# Autonomous travel booking demo agent (in-memory catalog)
+python tests/real_agent.py
 ```
 
 ---
 
 ## Configuration Reference
 
-Settings in [`.env`](file:///d:/chatgpt_api/.env):
+Settings in [`.env`](.env.example):
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `HOST` | string | `127.0.0.1` | Host address to bind the API server. |
 | `PORT` | integer | `8088` | Port number for the API server. |
+| `PROVIDER` | string | `chatgpt` | Active provider: `chatgpt` (default) or `gemini` (experimental). |
+| `CORS_ORIGINS` | string (CSV) | `http://127.0.0.1:8088,http://localhost:8088` | Allowed browser CORS origins. |
+| `ZEROKEY_API_KEY` | string | *(empty)* | Optional bearer token enforced on `/api/*` and `/v1/*` when set. |
+| `ALLOW_LOCAL_FILE_PATHS` | boolean | `false` | Allow uploading local filesystem paths (keep `false` unless explicitly needed). |
+| `ALLOWED_UPLOAD_DIRS` | string (CSV) | `temp_uploads` | Allowed root directories when `ALLOW_LOCAL_FILE_PATHS=true`. |
 | `HEADLESS` | boolean | `false` | Run browser visibly (`false`) or headlessly (`true`). Visible mode is recommended to prevent Cloudflare challenges. |
 | `BROWSER_CHANNEL` | string | `chrome` | Browser binary channel (`chrome` uses local Chrome, falls back to Chromium). |
 | `TIMEOUT_SECONDS` | integer | `180` | Request timeout ceiling in seconds. |
+| `LOG_LEVEL` | string | `INFO` | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`). |
+| `LOGS_DIR` | string | `logs` | Directory for rotating JSON log files (`zerokey.log`). |
+
+> **Notes:**
+> - `stream=true` emits **synthetic SSE** (`chat.completion.chunk` + `data: [DONE]`) wrapping the completed response so streaming IDE/framework clients work cleanly.
+> - `temperature` is accepted for SDK compatibility and ignored by web UIs.
+> - `PROVIDER=gemini` is **experimental** (implements `BaseProvider` and passes offline tests; live DOM selectors on `gemini.google.com` may need updates).
+> - See [CONTRIBUTING.md](CONTRIBUTING.md) for running offline tests and submitting updated selectors when a web UI changes.
 
 ---
 
@@ -299,7 +330,7 @@ Settings in [`.env`](file:///d:/chatgpt_api/.env):
 
 Operating systems throttle background Chromium processes when windows are minimized, which can cause web stream generation to pause. 
 
-ZeroKey initializes Chromium with OS-level flags in [`core/browser_manager.py`](file:///d:/chatgpt_api/core/browser_manager.py) to prevent throttling:
+ZeroKey initializes Chromium with OS-level flags in [`core/browser_manager.py`](core/browser_manager.py) to prevent throttling:
 - `--disable-background-timer-throttling`
 - `--disable-backgrounding-occluded-windows`
 - `--disable-renderer-backgrounding`

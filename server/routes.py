@@ -2,12 +2,17 @@
 FastAPI route definitions for native endpoints and OpenAI SDK compatibility.
 """
 
-from typing import Any
-from ast import Dict
+import json
+import time
+import uuid
+from typing import Any, Dict, Iterator
 from fastapi import APIRouter, HTTPException, status
+from fastapi.responses import StreamingResponse
+from config.settings import settings
 from config.logger import get_logger
 from core import prompt_compiler
 from providers import get_provider
+from providers.chatgpt.extractor import ChatGPTRateLimitError, ChatGPTUIError
 from server.schemas import (
     ChatRequest, ChatResponse, StatusResponse,
     OpenAICompletionRequest, OpenAICompletionResponse, OpenAIChoice
@@ -15,12 +20,87 @@ from server.schemas import (
 
 logger = get_logger("server.routes")
 router = APIRouter()
-provider = get_provider("chatgpt")
+provider = get_provider(settings.PROVIDER)
+
+
+def _iter_synthetic_sse(
+    completion_id: str,
+    created: int,
+    model: str,
+    message_payload: Dict[str, Any],
+    finish_reason: str,
+) -> Iterator[str]:
+    """
+    Emits OpenAI-compatible Server-Sent Events (chat.completion.chunk) wrapping
+    a completed response so streaming IDE/framework clients work seamlessly.
+    """
+    base = {
+        "id": completion_id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+    }
+
+    first_delta: Dict[str, Any] = {"role": "assistant"}
+    if message_payload.get("reasoning_content"):
+        first_delta["reasoning_content"] = message_payload["reasoning_content"]
+
+    if message_payload.get("tool_calls"):
+        indexed_calls = []
+        for idx, tc in enumerate(message_payload["tool_calls"]):
+            indexed_calls.append({"index": idx, **tc})
+        first_delta["tool_calls"] = indexed_calls
+    else:
+        first_delta["content"] = message_payload.get("content") or ""
+
+    yield f"data: {json.dumps({**base, 'choices': [{'index': 0, 'delta': first_delta, 'finish_reason': None}]})}\n\n"
+    yield f"data: {json.dumps({**base, 'choices': [{'index': 0, 'delta': {}, 'finish_reason': finish_reason}]})}\n\n"
+    yield "data: [DONE]\n\n"
+
+
+def _map_exception_to_http(exc: Exception, context: str = "Automation error") -> HTTPException:
+    if isinstance(exc, HTTPException):
+        return exc
+    if isinstance(exc, TimeoutError):
+        return HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail=f"Generation timed out: {exc}",
+        )
+    if isinstance(exc, PermissionError):
+        return HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        )
+    if isinstance(exc, ValueError):
+        return HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        )
+    if isinstance(exc, FileNotFoundError):
+        return HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        )
+    if isinstance(exc, ChatGPTRateLimitError):
+        return HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+        )
+    if isinstance(exc, ChatGPTUIError):
+        return HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        )
+    return HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail=f"{context}: {exc}",
+    )
+
 
 @router.get("/", tags=["Health"])
 async def root():
     return {
-        "service": "ChatGPT Web-to-API Modular Engine",
+        "service": "ZeroKey: Free ChatGPT-to-OpenAI API Bridge",
         "status": "online",
         "features": [
             "system_instructions",
@@ -48,10 +128,7 @@ async def reset_chat():
         await provider.new_chat()
         return {"status": "success", "message": "Conversation session reset."}
     except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to reset chat: {str(e)}"
-        )
+        raise _map_exception_to_http(e, context="Failed to reset chat")
 
 
 @router.post("/api/chat", response_model=ChatResponse, tags=["Chat"])
@@ -61,37 +138,23 @@ async def chat(request: ChatRequest):
     Tools (Function Calling), Think mode, Web search, Deep research, and attachments.
     """
     try:
+        timeout = request.timeout_seconds or settings.TIMEOUT_SECONDS
         result = await provider.send_prompt(
             prompt=request.prompt,
             system_prompt=request.system_prompt,
             tools=request.tools,
+            tool_choice=request.tool_choice,
             think=request.think,
             web_search=request.web_search,
             deep_research=request.deep_research,
             files=request.files,
             new_chat=request.new_chat,
-            timeout_seconds=request.timeout_seconds
+            timeout_seconds=timeout,
         )
         return result
-    except HTTPException:
-        raise
-    except TimeoutError as te:
-        raise HTTPException(
-            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail=f"Generation timed out: {str(te)}"
-        )
     except Exception as e:
-        err_msg = str(e)
         logger.exception("Error processing prompt")
-        if any(k in err_msg.lower() for k in ("limit", "rate", "capacity", "too many")):
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=err_msg
-            )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Automation error: {err_msg}"
-        )
+        raise _map_exception_to_http(e, context="Automation error")
 
 
 # --- OpenAI SDK Compatibility Endpoints (/v1) ---
@@ -99,14 +162,16 @@ async def chat(request: ChatRequest):
 @router.get("/v1/models", tags=["OpenAI Compatibility"])
 async def list_models():
     """Returns unified model descriptor for OpenAI SDK compatibility."""
+    active_provider = settings.PROVIDER
+    owner = "google" if active_provider == "gemini" else "openai"
     return {
         "object": "list",
         "data": [
             {
-                "id": "chatgpt",
+                "id": active_provider,
                 "object": "model",
                 "created": 1700000000,
-                "owned_by": "openai"
+                "owned_by": owner
             }
         ]
     }
@@ -116,14 +181,48 @@ async def list_models():
 async def openai_chat_completions(request: OpenAICompletionRequest):
     """
     Drop-in endpoint for the official OpenAI SDK and agent tools (LangChain, AutoGen, CrewAI).
-    Supports messages with role='system', role='tool', and function calling via 'tools'.
+    Supports messages with role='system', role='tool', function calling via 'tools',
+    and synthetic SSE streaming when stream=true.
     """
     try:
-        # 1. Compile messages and tool definitions into unified prompt & files
+        if request.web_search and request.deep_research:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot enable both 'web_search' and 'deep_research' simultaneously."
+            )
+
         raw_msgs = [m.model_dump() for m in request.messages]
+
+        # Determine whether to start a fresh chat or send only the delta into the active thread
+        last_assistant_idx = -1
+        for idx, msg in enumerate(raw_msgs):
+            if msg.get("role") == "assistant":
+                last_assistant_idx = idx
+
+        last_fp = getattr(provider, "last_conversation_fingerprint", None)
+        is_new_chat = request.new_chat
+        use_delta = False
+
+        if is_new_chat is None:
+            if last_assistant_idx == -1:
+                is_new_chat = True
+            else:
+                prefix_fp = prompt_compiler.compute_history_fingerprint(raw_msgs[:last_assistant_idx])
+                if last_fp and prefix_fp == last_fp:
+                    is_new_chat = False
+                    use_delta = True
+                else:
+                    # Conversation diverged from active browser tab; reset and send full history
+                    is_new_chat = True
+                    use_delta = False
+        elif not is_new_chat and last_assistant_idx != -1:
+            use_delta = True
+
         compiled_prompt, files = prompt_compiler.compile_messages(
             messages=raw_msgs,
-            tools=request.tools
+            tools=request.tools,
+            tool_choice=request.tool_choice,
+            delta_only=use_delta,
         )
 
         if not compiled_prompt:
@@ -132,11 +231,11 @@ async def openai_chat_completions(request: OpenAICompletionRequest):
                 detail="No usable message content found in 'messages' array."
             )
 
-        # Auto-detect whether to start a clean chat session
-        is_new_chat = request.new_chat
-        if is_new_chat is None:
-            # If no prior assistant or tool turns exist, start clean
-            is_new_chat = not any(m.get("role") in ("assistant", "tool") for m in raw_msgs)
+        allowed_tool_names = None
+        if request.tools and not prompt_compiler.is_tool_calling_disabled(request.tool_choice):
+            allowed_tool_names = prompt_compiler.get_declared_tool_names(request.tools)
+
+        timeout = request.timeout_seconds or settings.TIMEOUT_SECONDS
 
         logger.info(
             "Processing OpenAI chat completion",
@@ -144,20 +243,29 @@ async def openai_chat_completions(request: OpenAICompletionRequest):
             messages_count=len(request.messages),
             tools_count=len(request.tools or []),
             think=bool(request.think),
-            is_new_chat=is_new_chat
+            is_new_chat=is_new_chat,
+            delta_only=use_delta,
         )
 
-        # 2. Call provider
+        # Call provider with pre-compiled prompt & allowed tool names for safe validation
         result = await provider.send_prompt(
             prompt=compiled_prompt,
+            tool_choice=request.tool_choice,
             think=bool(request.think),
             web_search=bool(request.web_search),
             deep_research=bool(request.deep_research),
             files=files if files else None,
-            new_chat=is_new_chat
+            new_chat=is_new_chat,
+            timeout_seconds=timeout,
+            already_compiled=True,
+            allowed_tool_names=allowed_tool_names,
         )
 
-        # 3. Format OpenAI response
+        # Store fingerprint of incoming messages so the next continuation turn can match cleanly
+        if hasattr(provider, "last_conversation_fingerprint"):
+            provider.last_conversation_fingerprint = prompt_compiler.compute_history_fingerprint(raw_msgs)
+
+        # Format OpenAI response
         message_payload: Dict[str, Any] = {
             "role": "assistant"
         }
@@ -173,16 +281,40 @@ async def openai_chat_completions(request: OpenAICompletionRequest):
         if result.get("thought_process"):
             message_payload["reasoning_content"] = result["thought_process"]
 
+        completion_model = request.model or settings.PROVIDER
+        completion_id = f"chatcmpl-{uuid.uuid4().hex[:16]}"
+        created_ts = int(time.time())
+
         logger.info(
             "OpenAI chat completion completed",
             finish_reason=finish_reason,
             tool_calls_count=len(result.get("tool_calls") or []),
             has_thought=bool(result.get("thought_process")),
-            response_chars=len(result.get("response") or "")
+            response_chars=len(result.get("response") or ""),
+            stream=bool(request.stream),
         )
 
+        if request.stream:
+            return StreamingResponse(
+                _iter_synthetic_sse(
+                    completion_id=completion_id,
+                    created=created_ts,
+                    model=completion_model,
+                    message_payload=message_payload,
+                    finish_reason=finish_reason,
+                ),
+                media_type="text/event-stream",
+                headers={
+                    "Cache-Control": "no-cache",
+                    "Connection": "keep-alive",
+                    "X-Accel-Buffering": "no",
+                },
+            )
+
         return OpenAICompletionResponse(
-            model=request.model or "chatgpt",
+            id=completion_id,
+            created=created_ts,
+            model=completion_model,
             choices=[
                 OpenAIChoice(
                     index=0,
@@ -194,14 +326,5 @@ async def openai_chat_completions(request: OpenAICompletionRequest):
     except HTTPException:
         raise
     except Exception as e:
-        err_msg = str(e)
         logger.exception("Error in OpenAI chat completions endpoint")
-        if any(k in err_msg.lower() for k in ("limit", "rate", "capacity", "too many")):
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=err_msg
-            )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=err_msg
-        )
+        raise _map_exception_to_http(e, context="Automation error")

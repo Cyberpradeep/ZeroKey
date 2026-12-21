@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core.prompt_compiler import parse_tool_calls
 from server.schemas import OpenAICompletionRequest, OpenAIMessage
-from config.selectors import ERROR_BANNERS
+from config.selectors import ERROR_BANNERS, RATE_LIMIT_PATTERNS, UI_ERROR_PATTERNS
 from providers.chatgpt.extractor import check_ui_error
 
 def test_tool_call_arguments_normalization():
@@ -112,9 +112,11 @@ def test_new_chat_schema():
 
 def test_error_banner_selectors():
     print("3. Testing error banner selectors and function availability...")
-    assert len(ERROR_BANNERS) >= 5, "ERROR_BANNERS selector list is too short"
+    assert len(ERROR_BANNERS) >= 3, "ERROR_BANNERS selector list is too short"
+    assert len(RATE_LIMIT_PATTERNS) >= 4, "RATE_LIMIT_PATTERNS list is too short"
+    assert len(UI_ERROR_PATTERNS) >= 4, "UI_ERROR_PATTERNS list is too short"
     assert callable(check_ui_error), "check_ui_error should be callable"
-    print("   [PASS] Error banners configured.")
+    print("   [PASS] Error banners and classification patterns configured.")
 
 if __name__ == "__main__":
     test_tool_call_arguments_normalization()

@@ -4,6 +4,7 @@ Includes full support for System Instructions and Tool / Function Calls.
 """
 
 import time
+import uuid
 from typing import List, Optional, Dict, Any, Union
 from pydantic import BaseModel, Field
 
@@ -16,9 +17,10 @@ class ChatRequest(BaseModel):
     web_search: bool = Field(False, description="Enable live Web search via '+' menu")
     deep_research: bool = Field(False, description="Enable Deep research via '+' menu")
     tools: Optional[List[Dict[str, Any]]] = Field(None, description="List of tool definitions for function calling")
-    files: List[str] = Field(default_factory=list, description="List of local file paths or base64 data URLs")
+    tool_choice: Optional[Union[str, Dict[str, Any]]] = Field(None, description="OpenAI-style tool choice ('auto', 'none', 'required', or specific function)")
+    files: List[str] = Field(default_factory=list, description="List of base64 data URLs (or allowed local paths when opted in)")
     new_chat: bool = Field(False, description="Start a fresh conversation before sending")
-    timeout_seconds: int = Field(180, description="Max seconds to wait for generation", ge=10, le=600)
+    timeout_seconds: Optional[int] = Field(None, description="Max seconds to wait for generation (defaults to TIMEOUT_SECONDS env)", ge=10, le=600)
 
 
 class ChatResponse(BaseModel):
@@ -44,6 +46,7 @@ class StatusResponse(BaseModel):
 class OpenAIMessage(BaseModel):
     role: str
     content: Optional[Union[str, List[Dict[str, Any]]]] = ""
+    name: Optional[str] = None
     tool_call_id: Optional[str] = None
     tool_calls: Optional[List[Dict[str, Any]]] = None
 
@@ -57,8 +60,9 @@ class OpenAICompletionRequest(BaseModel):
     web_search: Optional[bool] = False
     deep_research: Optional[bool] = False
     stream: Optional[bool] = False
-    temperature: Optional[float] = 1.0
+    temperature: Optional[float] = Field(1.0, description="Accepted for SDK compatibility; ignored by ChatGPT Web UI")
     new_chat: Optional[bool] = Field(None, description="Explicit override: start a fresh chat session")
+    timeout_seconds: Optional[int] = Field(None, description="Optional override for generation timeout", ge=10, le=600)
 
 
 class OpenAIChoice(BaseModel):
@@ -68,7 +72,7 @@ class OpenAIChoice(BaseModel):
 
 
 class OpenAICompletionResponse(BaseModel):
-    id: str = Field(default_factory=lambda: f"chatcmpl-{int(time.time())}")
+    id: str = Field(default_factory=lambda: f"chatcmpl-{uuid.uuid4().hex[:16]}")
     object: str = "chat.completion"
     created: int = Field(default_factory=lambda: int(time.time()))
     model: str = "chatgpt"

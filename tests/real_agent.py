@@ -244,6 +244,7 @@ def book_hotel(hotel_id: str, guest_name: str, nights: int = 1) -> Dict[str, Any
     reservation = {
         "booking_type": "hotel",
         "booking_reference": booking_ref,
+        "hotel_id": hotel["hotel_id"],
         "guest_name": guest_name,
         "hotel_name": hotel["name"],
         "city": hotel["city"],
@@ -269,11 +270,19 @@ def get_booking(booking_reference: str) -> Dict[str, Any]:
     return {"status": "found", "booking": booking}
 
 def cancel_booking(booking_reference: str) -> Dict[str, Any]:
-    """Cancels an existing booking."""
+    """Cancels an existing booking and restores seat/room inventory."""
     logger.info("Tool executed: cancel_booking", booking_reference=booking_reference)
     ref_clean = booking_reference.upper().strip()
     if ref_clean in ACTIVE_BOOKINGS:
         canceled = ACTIVE_BOOKINGS.pop(ref_clean)
+        if canceled.get("booking_type") == "flight":
+            flight = next((f for f in FLIGHTS_CATALOG if f["flight_id"] == canceled.get("flight_id")), None)
+            if flight:
+                flight["available_seats"] += 1
+        elif canceled.get("booking_type") == "hotel":
+            hotel = next((h for h in HOTELS_CATALOG if h["hotel_id"] == canceled.get("hotel_id")), None)
+            if hotel:
+                hotel["available_rooms"] += 1
         logger.info("Booking canceled successfully", booking_reference=booking_reference)
         return {"status": "canceled", "message": f"Booking {ref_clean} successfully canceled.", "details": canceled}
     logger.warning("Cancel booking failed: Reference not found", booking_reference=booking_reference)

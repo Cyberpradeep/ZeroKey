@@ -1,41 +1,33 @@
 """
-One-time Login Helper for ChatGPT API
+One-time Login Helper for ZeroKey.
 Launches a visible Chromium window with a persistent user profile directory.
 Log into your ChatGPT account once, and the session will be saved for the API server.
 """
 
 import os
-import sys
 from playwright.sync_api import sync_playwright
+from config.settings import settings
+from core.browser_manager import build_launch_kwargs
 
-USER_DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "user_data")
+USER_DATA_DIR = settings.USER_DATA_DIR
+
 
 def main():
     print("=" * 60)
-    print("  ChatGPT One-Time Login Helper")
+    print("  ZeroKey One-Time Login Helper")
     print("=" * 60)
     print(f"Profile directory: {USER_DATA_DIR}")
+    print(f"Browser channel:   {settings.BROWSER_CHANNEL}")
     print("\nLaunching browser...")
 
     os.makedirs(USER_DATA_DIR, exist_ok=True)
 
     with sync_playwright() as p:
-        # Launch persistent context with headed browser
-        launch_kwargs = {
-            "user_data_dir": USER_DATA_DIR,
-            "headless": False,
-            "args": [
-                "--disable-blink-features=AutomationControlled",
-                "--no-sandbox",
-                "--start-maximized"
-            ],
-            "viewport": None,
-            "ignore_default_args": ["--enable-automation"]
-        }
-        
+        launch_kwargs = build_launch_kwargs(USER_DATA_DIR, headless=False)
+
         try:
             context = p.chromium.launch_persistent_context(
-                channel="chrome",
+                channel=settings.BROWSER_CHANNEL,
                 **launch_kwargs
             )
         except Exception:

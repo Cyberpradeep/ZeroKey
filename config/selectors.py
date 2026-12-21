@@ -5,24 +5,30 @@ Targets stable ARIA roles, data-testids, and UI text rather than volatile CSS cl
 
 # Prompt Input Box (ProseMirror rich-text or standard textarea)
 PROMPT_INPUT = [
+    'div[role="textbox"][contenteditable="true"]',
+    'div[role="textbox"][aria-label="Ask ChatGPT"]',
     '#prompt-textarea',
     'div[id="prompt-textarea"][contenteditable="true"]',
     'div[role="textbox"]',
-    'textarea#prompt-textarea'
+    'textarea#prompt-textarea',
+    'textarea#mobile-composer-prompt',
 ]
 
-# Send Button (Blue circle with upward arrow when text is entered)
+# Send Button (Submit arrow button when text is entered)
 SEND_BUTTON = [
+    'button[type="submit"][aria-label="Send"]',
+    'button[aria-label="Send"]',
     'button[data-testid="send-button"]',
     'button[aria-label="Send prompt"]',
-    'button[aria-label="Send message"]'
+    'button[aria-label="Send message"]',
 ]
 
 # Stop Generation Indicator (Appears during streaming)
 STOP_BUTTON = [
+    'button[aria-label="Stop"]',
     'button[data-testid="stop-button"]',
     'button[aria-label="Stop generating"]',
-    'button[aria-label="Stop streaming"]'
+    'button[aria-label="Stop streaming"]',
 ]
 
 # Think Mode Button (Inline on the right of the composer)
@@ -34,11 +40,12 @@ THINK_BUTTON = [
 
 # Plus / Tools Button (Left side of prompt box, opens popup menu)
 PLUS_BUTTON = [
+    'button[aria-label="Add files and more"]',
     'button[aria-label="Create, upload, search and more"]',
     'button[aria-label*="Attach"]',
     'button[aria-label*="Add"]',
     'button:has-text("+")',
-    'form button:has(svg):not([data-testid="send-button"]):not([data-testid="stop-button"])'
+    'form button:has(svg):not([data-testid="send-button"]):not([data-testid="stop-button"]):not([aria-label="Send"]):not([aria-label="Stop"])'
 ]
 
 # Plus Menu Popup Items
@@ -74,15 +81,18 @@ FILE_LOADING_INDICATOR = [
     'svg.animate-spin'
 ]
 
-# Assistant Message Turns
+# Assistant Message Turns (2026 DOM first, legacy fallbacks preserved)
 ASSISTANT_TURNS = [
+    'div[data-chatgpt-assistant-response]',
+    'div[data-final-response]',
     'div[data-message-author-role="assistant"]',
     'article:has([data-message-author-role="assistant"])',
     '[data-testid^="conversation-turn-"]:has([data-message-author-role="assistant"])'
 ]
 
-# Prose / Markdown text containers
+# Prose / Markdown text containers (2026 DOM first, legacy fallbacks preserved)
 MARKDOWN_CONTAINERS = [
+    '[data-markdown-text-style]',
     '.markdown.prose',
     '.markdown',
     'div.prose'
@@ -114,12 +124,30 @@ DISMISS_MODALS = [
 ]
 
 # Error Banners & Rate Limit Notices
+# Scoped carefully so assistant message prose containing phrases like "Too many requests"
+# or "Something went wrong" never triggers false-positive aborts.
 ERROR_BANNERS = [
     'div[data-testid="error-message"]',
     'div.text-token-text-error',
     'div[role="alert"]',
-    'div:has-text("You\'ve reached our limit")',
-    'div:has-text("Something went wrong")',
-    'div:has-text("Conversation not found")',
-    'div:has-text("Too many requests")'
+    'main div.bg-red-500\\/10',
+]
+
+# Known ChatGPT error/rate-limit text patterns matched strictly on banner/alert elements
+RATE_LIMIT_PATTERNS = [
+    "you've reached our limit",
+    "you have reached your limit",
+    "too many requests",
+    "usage cap",
+    "rate limit",
+    "at capacity",
+]
+
+UI_ERROR_PATTERNS = [
+    "something went wrong",
+    "conversation not found",
+    "network error",
+    "unable to load conversation",
+    "there was an error generating a response",
+    "failed to send",
 ]
